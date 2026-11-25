@@ -24,6 +24,9 @@ const TOKEN_BYTES = 24; // 192-bit, base64url → 32 chars
 export interface AuthManagerOptions {
   /** Explicit access token (env override for tests/recovery); generated if absent. */
   accessToken?: string;
+  /** HTTP 明文模式（TERNIMAL_HTTP=1）下置 false——Secure cookie 在纯
+   * HTTP 下会被浏览器丢弃，登录将永不生效。 */
+  secureCookie?: boolean;
   sessionTtlMs?: number;
   windowMs?: number;
   lockMs?: number;
@@ -50,6 +53,7 @@ export interface LoginResult {
 
 export class AuthManager {
   private accessToken: string;
+  private readonly secureCookie: boolean;
   private readonly ttlMs: number;
   private readonly windowMs: number;
   private readonly lockMs: number;
@@ -59,6 +63,7 @@ export class AuthManager {
 
   constructor(opts: AuthManagerOptions = {}) {
     this.accessToken = opts.accessToken ?? generateAccessToken();
+    this.secureCookie = opts.secureCookie ?? true;
     this.ttlMs = opts.sessionTtlMs ?? DEFAULT_TTL_MS;
     this.windowMs = opts.windowMs ?? DEFAULT_WINDOW_MS;
     this.lockMs = opts.lockMs ?? DEFAULT_LOCK_MS;
@@ -85,7 +90,7 @@ export class AuthManager {
       return {
         ok: true,
         status: 303,
-        cookie: `${SESSION_COOKIE}=${session}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${Math.floor(this.ttlMs / 1000)}`,
+        cookie: `${SESSION_COOKIE}=${session}; HttpOnly; ${this.secureCookie ? 'Secure; ' : ''}SameSite=Strict; Path=/; Max-Age=${Math.floor(this.ttlMs / 1000)}`,
       };
     }
 

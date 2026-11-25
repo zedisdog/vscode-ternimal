@@ -1,0 +1,13 @@
+/* Web 端 Nerd Font 图标字形（web-only）：
+ * 手机/浏览器没有 Nerd Font 系统字体，方框 = 缺字形。这里把子集化
+ * woff2（PUA 区 U+E000-F8FF，Powerline 分隔符 + Nerd Font 图标）嵌进
+ * web bundle：unicode-range 只覆盖 PUA，正文仍走系统 monospace 字体。
+ * Electron 本地窗口不引此文件（系统已装 Nerd Font，见 xtermWrapper）。 */
+@font-face {
+  font-family: 'JetBrainsMono Nerd Font Mono';
+  src: url('./nerd-icons.woff2') format('woff2');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+E000-F8FF;
+}

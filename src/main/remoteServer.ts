@@ -12,6 +12,7 @@
 // Carried over from M2: ws maxPayload guard, BAD_MESSAGE disconnect,
 // heartbeat sweep (pong + slow-client backlog), replay-on-attach.
 
+import * as http from 'http';
 import * as https from 'https';
 import type { IncomingMessage, ServerResponse } from 'http';
 import * as fs from 'fs';
@@ -48,6 +49,11 @@ export interface RemoteServerOptions {
   registry: SessionRegistry;
   auth: AuthManager;
   tls: { cert: string; key: string };
+  /**
+   * 纯 HTTP 明文模式（TERNIMAL_HTTP=1）：token 与终端数据明文，仅限
+   * 可信局域网（绕过客户端对自签证书的拦截）。默认 TLS。
+   */
+  useHttp?: boolean;
   /** Listen port; 0 = ephemeral (tests). Default 8443. */
   port?: number;
   /** Bind address. Default 0.0.0.0 (design: LAN/VPN only). */
@@ -106,6 +112,7 @@ export class RemoteServer {
   private readonly registry: SessionRegistry;
   private readonly auth: AuthManager;
   private readonly tls: { cert: string; key: string };
+  private readonly useHttp: boolean;
   private readonly port: number;
   private readonly host: string;
   private readonly webRoot: string;
@@ -115,7 +122,7 @@ export class RemoteServer {
   private readonly allowRelayFirstFrameAuth: boolean;
   private relayE2EE: boolean;
 
-  private server: https.Server | null = null;
+  private server: http.Server | https.Server | null = null;
   private wss: WebSocketServer | null = null;
   private clients: Set<ClientState> = new Set();
   /** B+ 几何所有权仲裁（'local' = Electron 窗口）。 */
@@ -135,6 +142,7 @@ export class RemoteServer {
     this.auth = opts.auth;
     this.locale = opts.locale ?? this.locale;
     this.tls = opts.tls;
+    this.useHttp = opts.useHttp ?? false;
     this.port = opts.port ?? 8443;
     this.host = opts.host ?? '0.0.0.0';
     this.webRoot = opts.webRoot ?? path.join(__dirname, '..', 'web');
@@ -154,7 +162,7 @@ export class RemoteServer {
   start(): Promise<number> {
     if (this.server) return Promise.resolve(this.actualPort);
 
-    this.server = https.createServer({ cert: this.tls.cert, key: this.tls.key }, (req, res) => {
+    const handler = (req: IncomingMessage, res: ServerResponse): void => {
       this.handleHttp(req, res).catch((err) => {
         try {
           res.writeHead(500).end('internal error');
@@ -163,7 +171,10 @@ export class RemoteServer {
         }
         console.error('[Ternimal] HTTP handler error:', err);
       });
-    });
+    };
+    this.server = this.useHttp
+      ? http.createServer(handler)
+      : https.createServer({ cert: this.tls.cert, key: this.tls.key }, handler);
 
     this.wss = new WebSocketServer({
       noServer: true,
@@ -221,8 +232,8 @@ export class RemoteServer {
         this.actualPort = (this.server!.address() as import('net').AddressInfo).port;
         // eslint-disable-next-line no-console
         console.warn(
-          `[Ternimal] RemoteServer (HTTPS, token-auth) listening on ` +
-            `https://${this.host}:${this.actualPort} — LAN/VPN only.`
+          `[Ternimal] RemoteServer (${this.useHttp ? 'HTTP' : 'HTTPS'}, token-auth) listening on ` +
+            `${this.useHttp ? 'http' : 'https'}://${this.host}:${this.actualPort} — LAN/VPN only.`
         );
         this.startHeartbeat();
         resolve(this.actualPort);
@@ -287,67 +298,88 @@ export class RemoteServer {
         const token = new URLSearchParams(body).get('token') ?? '';
         const result = this.auth.login(ip, token);
         if (result.ok && result.cookie) {
-          res.writeHead(303, { 'Set-Cookie': result.cookie, Location: '/' }).end();
+          res.writeHead(303, {
+            'Set-Cookie': result.cookie,
+            Location: '/',
+            // 重定向/登录响应一律 no-store：无 Cache-Control 时 Chromium
+            // 会启发式缓存 302/303，导致「登录成功仍停在登录页」的循环。
+            'Cache-Control': 'no-store',
+          }).end();
         } else if (result.status === 429) {
-          res.writeHead(429, { 'Retry-After': String(Math.ceil((result.retryAfterMs ?? 60000) / 1000)) });
+          res.writeHead(429, {
+            'Retry-After': String(Math.ceil((result.retryAfterMs ?? 60000) / 1000)),
+            'Cache-Control': 'no-store',
+          });
           res.end('too many attempts — locked for 1 minute');
         } else {
-          res.writeHead(303, { Location: '/login?e=1' }).end();
+          res.writeHead(303, { Location: '/login?e=1', 'Cache-Control': 'no-store' }).end();
         }
         return;
       }
-      res.writeHead(405).end();
+      res.writeHead(405, { 'Cache-Control': 'no-store' }).end();
+      return;
+    }
+
+    // 静态资源公开（webRoot 下 /static/*）：前端 JS/CSS/字体无敏感信息，
+    // 无需会话。尤其 @font-face 字体请求是 CORS 匿名模式、不带 cookie——
+    // 若走认证 302，字体加载失败 → 终端 Nerd Font 图标显示为方框。
+    // 必须在认证检查之前：否则无 cookie 的字体请求仍会 302。
+    if (url.pathname.startsWith('/static/')) {
+      this.serveStatic(url.pathname.slice('/static/'.length), req, res);
       return;
     }
 
     if (!authed) {
-      res.writeHead(302, { Location: '/login' }).end();
+      res.writeHead(302, { Location: '/login', 'Cache-Control': 'no-store' }).end();
       return;
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405).end();
+      res.writeHead(405, { 'Cache-Control': 'no-store' }).end();
       return;
     }
 
-    // Map / → index.html; /static/<f> → webRoot/<f> with traversal guard.
+    // Map / → index.html（会话后页面）；/static/* 已在上面公开处理。
     let relative: string | null = null;
     if (url.pathname === '/' || url.pathname === '/index.html') {
       relative = 'index.html';
-    } else if (url.pathname.startsWith('/static/')) {
-      relative = url.pathname.slice('/static/'.length);
     }
 
     if (!relative) {
-      res.writeHead(404).end('not found');
+      res.writeHead(404, { 'Cache-Control': 'no-store' }).end('not found');
       return;
     }
 
+    this.serveStatic(relative, req, res);
+  }
+
+  /** Serve a webRoot file by relative path (public; no session required).
+   *  Traversal-guarded; no-cache so bundle updates take effect immediately. */
+  private serveStatic(relative: string, req: IncomingMessage, res: ServerResponse): void {
     const filePath = path.normalize(path.join(this.webRoot, relative));
     // Defense: normalized path must stay inside webRoot.
     if (!filePath.startsWith(this.webRoot + path.sep) && filePath !== this.webRoot) {
-      res.writeHead(403).end('forbidden');
+      res.writeHead(403, { 'Cache-Control': 'no-store' }).end('forbidden');
       return;
     }
 
-    await new Promise<void>((resolve) => {
-      fs.readFile(filePath, (err, data) => {
-        if (err) {
-          res.writeHead(404).end('not found');
-        } else {
-          const type =
-            CONTENT_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
-          // P2：反点击劫持 + 反嗅探——终端可被嵌进攻击者 iframe 诱导
-          // 点击输入命令；nosniff 防 MIME 混淆。
-          res.writeHead(200, {
-            'Content-Type': type,
-            'X-Frame-Options': 'DENY',
-            'X-Content-Type-Options': 'nosniff',
-            'Referrer-Policy': 'no-referrer',
-          }).end(req.method === 'HEAD' ? undefined : data);
-        }
-        resolve();
-      });
+    fs.readFile(filePath, (err, data) => {
+      if (err) {
+        res.writeHead(404, { 'Cache-Control': 'no-store' }).end('not found');
+        return;
+      }
+      const type = CONTENT_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
+      // P2：反点击劫持 + 反嗅探——终端可被嵌进攻击者 iframe 诱导
+      // 点击输入命令；nosniff 防 MIME 混淆。
+      res.writeHead(200, {
+        'Content-Type': type,
+        'X-Frame-Options': 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        // 无 ETag/Last-Modified：no-cache 禁用启发式缓存，web bundle
+        // 更新后客户端不会继续用旧版（旧 CSS 缺 Nerd Font @font-face）。
+        'Cache-Control': 'no-cache',
+      }).end(req.method === 'HEAD' ? undefined : data);
     });
   }
 
@@ -895,12 +927,20 @@ function authPageHtml(locale: Locale, fingerprint: string, badToken: boolean, lo
       var m = /^#T=(.+)$/.exec(location.hash || '');
       if (!m) return;
       try { history.replaceState(null, '', '/'); } catch (e) {}
-      var body = 'token=' + encodeURIComponent(m[1]);
-      fetch('/auth', { method: 'POST', credentials: 'same-origin',
-                       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                       body: body, redirect: 'manual' })
-        .then(function (r) { location.href = r.type === 'opaqueredirect' ? '/' : (r.redirected ? r.url : '/'); })
-        .catch(function () {});
+      // 自动提交必须用 form 正常导航：fetch(redirect:'manual') 拿到的
+      // opaqueredirect 响应其 Set-Cookie 不被浏览器存储 → 登录永远不生效
+      // （症状：输对 token 仍停在登录页）。form 提交是标准导航，cookie
+      // 一定落盘，303 → / 后即进入终端。
+      var f = document.createElement('form');
+      f.method = 'POST';
+      f.action = '/auth';
+      var inp = document.createElement('input');
+      inp.type = 'hidden';
+      inp.name = 'token';
+      inp.value = m[1];
+      f.appendChild(inp);
+      document.body.appendChild(f);
+      f.submit();
     })();
   </script>
 </body>

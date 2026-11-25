@@ -140,15 +140,22 @@ async function startRemoteServer(portOverride?: number): Promise<void> {
   const configStore = new ConfigStore(path.join(userData, 'config'));
   const config = configStore.load();
 
+  // 纯 HTTP 明文模式（客户端拦截自签证书时的兜底；仅限可信局域网）。
+  // token 与终端数据明文——默认保持 TLS。
+  const useHttp = process.env.TERNIMAL_HTTP === '1';
+
   // Dynamic access token: env TERNIMAL_TOKEN override (tests/recovery);
   // otherwise a fresh 192-bit token every launch — scan the tray QR code
   // to sign in on a phone. Restart rotates it by design.
   const auth = new AuthManager({
     accessToken: process.env.TERNIMAL_TOKEN,
+    // HTTP 明文模式：Secure cookie 会被浏览器丢弃 → 去掉该属性。
+    secureCookie: !useHttp,
   });
 
   const port = portOverride ?? (Number(process.env.TERNIMAL_PORT) || config.port);
   configuredPort = port;
+
   // WBS-R2-D/E：中继启用且未显式双开时收窄到 loopback（fail-secure，§8-Q3）。
   // 环境覆盖（smoke/恢复）显式给出即视为启用。
   const envRelay =
@@ -161,10 +168,12 @@ async function startRemoteServer(portOverride?: number): Promise<void> {
       ? '127.0.0.1'
       : config.host);
 
-  const tls = await ensureCertificate(
-    path.join(userData, 'certs'),
-    config.certPath || undefined
-  );
+  const tls = useHttp
+    ? { cert: '', key: '', fingerprint: '', generated: false }
+    : await ensureCertificate(
+        path.join(userData, 'certs'),
+        config.certPath || undefined
+      );
   if (tls.generated) {
     console.warn(`[Ternimal] generated self-signed cert — SHA-256 fingerprint:`);
     console.warn(`[Ternimal]   ${tls.fingerprint}`);
@@ -180,6 +189,7 @@ async function startRemoteServer(portOverride?: number): Promise<void> {
     port,
     host,
     maxSessions: config.maxSessions,
+    useHttp,
     locale: detectLocale(process.env.TERNIMAL_LOCALE ?? app.getLocale()),
     allowRelayFirstFrameAuth: relayReady,
     // R-M4-B：中继 E2E 加密（默认关；settings 面板或 TERNIMAL_RELAY_E2EE=1）
@@ -207,9 +217,10 @@ async function startRemoteServer(portOverride?: number): Promise<void> {
   // The access URL (token in the fragment) is logged once per launch.
   // P2：承载令牌不进常规日志（journald/滚动缓冲/聚合器都是泄漏面）；
   // 调试会话（TERNIMAL_DEBUG）保留全量——排障 SOP 依赖它取测试链接。
-  const full = `https://${host === '0.0.0.0' ? lanIpForLog() : host}:${remoteServer.getPort()}/#T=${auth.getToken()}`;
+  const scheme = useHttp ? 'http' : 'https';
+  const full = `${scheme}://${host === '0.0.0.0' ? lanIpForLog() : host}:${remoteServer.getPort()}/#T=${auth.getToken()}`;
   // eslint-disable-next-line no-console
-  console.warn(process.env.TERNIMAL_DEBUG ? `[Ternimal] access URL: ${full}` : `[Ternimal] access URL: https://${host === '0.0.0.0' ? lanIpForLog() : host}:${remoteServer.getPort()}/ (token in tray → 查看访问信息)`);
+  console.warn(process.env.TERNIMAL_DEBUG ? `[Ternimal] access URL: ${full}` : `[Ternimal] access URL: ${scheme}://${host === '0.0.0.0' ? lanIpForLog() : host}:${remoteServer.getPort()}/ (token in tray → 查看访问信息)`);
   console.warn('[Ternimal] 托盘「查看访问信息」可显示二维码（手机扫码即登录），「重置访问令牌」可轮换');
 
   // WBS-R2-E/F：中继编排面（设置 IPC + 分享链接 + 状态广播），
@@ -241,6 +252,7 @@ async function startRemoteServer(portOverride?: number): Promise<void> {
       auth,
       identity: INSTANCE,
       locale: detectLocale(process.env.TERNIMAL_LOCALE ?? app.getLocale()),
+      scheme: useHttp ? 'http' : 'https',
       getPort: () => remoteServer?.getPort() ?? port,
       certFingerprint: tls.fingerprint,
       showWindow: createWindow,

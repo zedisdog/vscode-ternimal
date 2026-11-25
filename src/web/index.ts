@@ -8,6 +8,8 @@
 // otherwise the original LAN cookie flow is untouched.
 import '../renderer/style.css';
 import '@xterm/xterm/css/xterm.css';
+// Web-only：Nerd Font 图标字形嵌入（手机/浏览器无系统 Nerd Font）。
+import './nerd-font.css';
 import { setTransport, getTransport } from '../renderer/transport';
 import { WebSocketTransport } from '../renderer/transport/webSocketTransport';
 import { TerminalApp } from '../renderer/terminalApp';
@@ -42,6 +44,24 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function boot(root: HTMLElement): Promise<void> {
+  // 等 Nerd Font 图标字形加载完成再挂终端：xterm.js WebGL 渲染器在
+  // open() 时缓存字形，字体未就绪会缓存 fallback(tofu) 且加载后不重绘。
+  // 注意：load(font) 不带 text 时 Chrome 不触发下载（状态停在 unloaded），
+  // Promise 也立即 resolve——必须带 text（覆盖图标区码点）强制加载，
+  // 再轮询状态到 loaded。用 while 而非 for（terser 同名重命名曾致白屏）。
+  try {
+    document.fonts.load("14px 'JetBrainsMono Nerd Font Mono'", '\uE0B0\uE0B1\uE0B2\uE0B3\uF126\uF015');
+    const fontDeadline = Date.now() + 20_000;
+    while (Date.now() < fontDeadline) {
+      const nerdFont = Array.from(document.fonts as unknown as FontFace[]).find(
+        (f) => f.family.includes('Nerd')
+      );
+      if (nerdFont?.status === 'loaded') break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  } catch {
+    /* 字体不可用:不阻塞 */
+  }
   if (!(await pageServedByRelay())) {
     // LAN host mode — pre-existing behavior, cookie auth via /login.
     setTransport(new WebSocketTransport(wsUrl()));

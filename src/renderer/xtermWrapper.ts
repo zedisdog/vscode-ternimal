@@ -38,7 +38,10 @@ export class XtermWrapper implements IXtermWrapper {
       rows: options?.rows || 24,
       cursorBlink: true,
       fontSize: 14,
-      fontFamily: 'Cascadia Code, Fira Code, Consolas, Courier New, monospace',
+      // Nerd Font 置顶：Powerline 分隔符（U+E0B0）与 Nerd Font 图标（U+F0xx）
+      // 只有 Nerd Font 有字形；系统未装时回退到原链（行为不变）。
+      fontFamily:
+        'JetBrainsMono Nerd Font Mono, Cascadia Code, Fira Code, Consolas, Courier New, monospace',
       fontWeight: 'normal',
       fontWeightBold: 'bold',
       lineHeight: 1.2,
@@ -69,6 +72,17 @@ export class XtermWrapper implements IXtermWrapper {
 
   attachToDom(container: HTMLElement): void {
     this.terminal.open(container);
+
+    // WebGL 字形纹理(TextureAtlas)在字体未就绪时烘焙会永久缓存 fallback
+    // (tofu 方框)——xterm 无字体加载监听、加载后不重建。字体加载完成后
+    // 强制 clearTextureAtlas + 全屏重绘,重新烘焙用当前字体。
+    // 覆盖两种时序:web 端 @font-face(woff2)晚于 open 完成、Electron 端
+    // 系统字体注册延迟。字体已就绪时 ready 立即 resolve,重建一次无害。
+    document.fonts?.ready
+      .then(() => this.terminal.clearTextureAtlas())
+      .catch(() => {
+        /* 字体不可用(无 @font-face/异常)时无需重建 */
+      });
 
     // Try WebGL renderer with fallback (pattern from VS Code xtermTerminal.ts:835-872)
     if (!XtermWrapper.webglFailed) {

@@ -43,6 +43,8 @@ export interface TrayDeps {
   locale: Locale;
   /** Actual listen port (may differ from configured when ephemeral). */
   getPort: () => number;
+  /** URL 协议（TERNIMAL_HTTP=1 时为 http）。 */
+  scheme: 'http' | 'https';
   certFingerprint: string;
   showWindow: () => void;
   /** Full application shutdown: PTYs, server, quit. */
@@ -95,7 +97,7 @@ export class TrayController {
     if (!identity.isDefault) image = tintByLuminance(image, identity.color);
     this.tray = new Tray(image);
     const label = identity.isDefault ? 'Ternimal' : `Ternimal [${identity.id}]`;
-    this.tray.setToolTip(`${label} — https://${lanIp()}:${this.deps.getPort()}`);
+    this.tray.setToolTip(`${label} — ${this.deps.scheme}://${lanIp()}:${this.deps.getPort()}`);
     this.rebuildMenu();
   }
 
@@ -172,7 +174,7 @@ export class TrayController {
   /** Access URL carrying the token in the FRAGMENT (never sent to the
    *  server, not logged, stripped by the auth page after exchange). */
   accessUrl(): string {
-    return `https://${lanIp()}:${this.deps.getPort()}/#T=${this.deps.auth.getToken()}`;
+    return `${this.deps.scheme}://${lanIp()}:${this.deps.getPort()}/#T=${this.deps.auth.getToken()}`;
   }
 
   /** Desktop window: QR code + URL + token + cert fingerprint.

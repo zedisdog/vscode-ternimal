@@ -21,6 +21,11 @@ module.exports = {
         test: /\.css$/,
         use: [MiniCssExtractPlugin.loader, 'css-loader'],
       },
+      {
+        // Nerd Font 图标子集（nerd-font.css url() 引用）→ emit 到输出。
+        test: /\.woff2?$/,
+        type: 'asset/resource',
+      },
     ],
   },
   resolve: {
