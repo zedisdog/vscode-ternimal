@@ -130,10 +130,6 @@ function mountApp(root: HTMLElement): TerminalApp {
     // client creates still own theirs; per-tab opt-in via the adapt chip.
     app.setFollowMode(true);
     mountAdaptChip(app, locale);
-    // B+ 所有权流动：页面可见+聚焦时自动申请当前活跃标签的几何所有权
-    // （服务端规则：桌面未聚焦才放行；5s 防乒乓；chip=force）。
-    // 失焦/隐藏 → 释放，桌面回到原生尺寸。
-    wireAutoAdapt(app);
     return app;
   } catch (err) {
     console.error('[Ternimal/Web] Failed to create TerminalApp:', err);
@@ -144,77 +140,6 @@ function mountApp(root: HTMLElement): TerminalApp {
     document.body.replaceChildren(pre);
     throw err;
   }
-}
-
-/** B+：web 端自动接管/释放（注意力 = 页面可见且聚焦 + 活跃标签）。 */
-function wireAutoAdapt(app: TerminalApp): void {
-  const transport = getTransport() as WebSocketTransport;
-  if (!transport.claimGeometry || !transport.releaseGeometry) return;
-  let claimedId: string | null = null;
-
-  const attentive = (): boolean =>
-    document.visibilityState === 'visible' && document.hasFocus();
-
-  const claimActive = (): void => {
-    if (!attentive()) return;
-    const id = app.getActiveTabId();
-    if (id) transport.claimGeometry?.(id); // 非 force：服务端裁定
-  };
-  const releaseClaimed = (): void => {
-    if (claimedId) transport.releaseGeometry?.(claimedId);
-  };
-
-  // 服务端广播维护 claimedId（own 才算持有；被拒/被夺回即清）
-  transport.onGeoOwnership?.((e) => {
-    if (e.owner === transport.geoClientId) claimedId = e.id;
-    else if (e.id === claimedId) claimedId = null;
-  });
-
-  window.addEventListener('focus', claimActive);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') claimActive();
-    else releaseClaimed();
-  });
-  // 兜底重试：窗口经 WM 激活但页面本已持焦时不会再生 focus 事件——
-  // 专注且未持有时周期重发申请。P2：固定 3s 轮询在「双设备都专注」时
-  // 与服务端 5s 驻留规则形成 ~6s 乒乓（每次翻转全体观看者跟着重排）。
-  // 改为指数退避：申请未被裁定为本端持有时 3s→6s→12s→…封顶 30s；
-  // 任何注意力跃迁（focus/可见/切标签/重连就绪）立即复位退避。
-  let pollDelay = 3_000;
-  const resetBackoff = (): void => { pollDelay = 3_000; };
-  let pollTimer: ReturnType<typeof setTimeout> | null = null;
-  const poll = (): void => {
-    const id = app.getActiveTabId();
-    if (id && !app.isGeometryOwner(id)) {
-      if (attentive()) transport.claimGeometry?.(id);
-      pollDelay = Math.min(pollDelay * 2, 30_000); // 未成为持有者 → 退避加倍
-    } else {
-      pollDelay = 3_000; // 已持有（或无活跃标签）→ 复位
-    }
-    pollTimer = setTimeout(poll, pollDelay);
-  };
-  pollTimer = setTimeout(poll, pollDelay);
-  window.addEventListener('focus', resetBackoff);
-  document.addEventListener('visibilitychange', resetBackoff);
-  window.addEventListener('pagehide', () => { if (pollTimer) clearTimeout(pollTimer); });
-  window.addEventListener('blur', releaseClaimed);
-  window.addEventListener('pagehide', releaseClaimed);
-  // 标签切换：释放旧的，在新活跃标签上重新申请。
-  app.onTabActivated = () => {
-    resetBackoff();
-    releaseClaimed();
-    claimedId = null;
-    claimActive();
-  };
-  // P1：重连后所有权状态失步自愈——断线时服务端 dropClient 并广播
-  // owner=local，但重连客户端错过该广播，chip/所有权停留 stale-true。
-  // 每次认证就绪（ready）先清空本地所有权认知，再对当前活跃标签重新
-  // 申请（服务端 claim 幂等）。
-  transport.onRelayState((state) => {
-    if (state !== 'ready') return;
-    claimedId = null;
-    claimActive();
-  });
 }
 
 /**
@@ -241,7 +166,9 @@ function mountAdaptChip(app: TerminalApp, locale: ReturnType<typeof detectLocale
     chip.title = t(locale, 'web.adapt.hint');
   };
   chip.addEventListener('click', () => {
-    // B+：chip = 手动强制接管/释放（豁免驻留与桌面聚焦检查）。
+    // 手动开关（无自动接管）：适配=以本端尺寸接管会话（force 夺回，
+    // last-writer-wins）；跟随=释放回桌面。状态只随手动点击与服务端
+    // 所有权广播（applyServerGeometry）变化。
     const id = app.getActiveTabId();
     if (!id) return;
     const transport = getTransport() as WebSocketTransport;
