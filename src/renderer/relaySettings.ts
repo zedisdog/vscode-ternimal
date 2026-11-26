@@ -328,6 +328,7 @@ function buildPanel(): HTMLElement {
         statusValue.textContent = t(locale, `settings.relay.state.${next.state}`);
         renderConflict(next.state);
         void refreshSubcodes();
+        setMsg(t(locale, 'settings.relay.saved'), false);
       } catch (err) {
         setMsg(
           String(err).includes('url/masterCode missing')
