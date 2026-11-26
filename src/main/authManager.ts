@@ -53,7 +53,7 @@ export interface LoginResult {
 
 export class AuthManager {
   private accessToken: string;
-  private readonly secureCookie: boolean;
+  private secureCookie: boolean;
   private readonly ttlMs: number;
   private readonly windowMs: number;
   private readonly lockMs: number;
@@ -73,6 +73,11 @@ export class AuthManager {
   /** Current access token — for the tray QR/URL display surface. */
   getToken(): string {
     return this.accessToken;
+  }
+
+  /** 热切换协议时更新 Secure cookie 属性（HTTP 下浏览器丢弃 Secure cookie）。 */
+  setSecureCookie(v: boolean): void {
+    this.secureCookie = v;
   }
 
   /** Attempt auth for an IP; rate-limits before even checking the token. */

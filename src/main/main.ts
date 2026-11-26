@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import * as path from 'path';
 import { SessionRegistry } from './sessionRegistry';
 import { RemoteServer } from './remoteServer';
@@ -134,6 +134,8 @@ async function shutdown(): Promise<void> {
 // ---- M3/M4 bootstrap: config → token → cert → server → tray ----
 
 let configuredPort = 0;
+/** 远程模式 HTTP/HTTPS（设置面板热切换;初始值 = env 优先 + config）。 */
+let useHttp = false;
 
 async function startRemoteServer(portOverride?: number): Promise<void> {
   const userData = app.getPath('userData');
@@ -141,8 +143,8 @@ async function startRemoteServer(portOverride?: number): Promise<void> {
   const config = configStore.load();
 
   // 纯 HTTP 明文模式（客户端拦截自签证书时的兜底；仅限可信局域网）。
-  // token 与终端数据明文——默认保持 TLS。
-  const useHttp = process.env.TERNIMAL_HTTP === '1';
+  // token 与终端内容明文——默认保持 TLS。env 优先于持久化 config。
+  useHttp = process.env.TERNIMAL_HTTP === '1' || config.http === true;
 
   // Dynamic access token: env TERNIMAL_TOKEN override (tests/recovery);
   // otherwise a fresh 192-bit token every launch — scan the tray QR code
@@ -205,6 +207,51 @@ async function startRemoteServer(portOverride?: number): Promise<void> {
 
   // IPC handlers exactly once, with a lazy window accessor (M4 reopen safe).
   registerIpcHandlers(registry, () => mainWindow, INSTANCE);
+
+  // ---- 远程模式 HTTP/HTTPS 热切换（设置面板开关：持久化 + 立即生效） ----
+  // 切换即重建 server/wss 并重 listen 同端口；在线 Web 客户端断开后自动
+  // 重连。切到 HTTPS 时现场生成/加载证书（HTTP 启动路径未产证）。
+  async function setHttpMode(v: boolean): Promise<void> {
+    if (v === useHttp) return;
+    const prev = useHttp;
+    try {
+      if (v) {
+        // → HTTP 明文：Secure cookie 会被浏览器丢弃，去掉该属性；
+        // 无需证书（HTTP 启动路径同样不产证）。
+        auth.setSecureCookie(false);
+      } else {
+        // → HTTPS：注入证书后再重建（HTTP 启动时未生成证书）
+        const tls = await ensureCertificate(
+          path.join(userData, 'certs'),
+          config.certPath || undefined
+        );
+        remoteServer!.setTls(tls);
+        remoteServer!.certFingerprint = tls.fingerprint;
+        auth.setSecureCookie(true);
+      }
+      await remoteServer!.setHttpMode(v);
+      useHttp = v;
+      // 持久化放在重建成功之后:失败回滚时 config 与运行时保持一致
+      configStore.save({ http: v });
+      console.warn(
+        `[Ternimal] remote mode switched to ${v ? 'HTTP' : 'HTTPS'} (port ${remoteServer!.getPort()})`
+      );
+    } catch (err) {
+      // 回滚：恢复原协议与 cookie 属性；仍失败则实例失去远程服务，需重启
+      auth.setSecureCookie(prev);
+      try {
+        await remoteServer!.setHttpMode(prev);
+      } catch {
+        /* 已尽力 */
+      }
+      throw new Error(`http mode switch failed: ${String(err)}`);
+    }
+  }
+  ipcMain.handle(IPC.SETTINGS_GET_HTTP, () => ({ http: useHttp }));
+  ipcMain.handle(IPC.SETTINGS_SET_HTTP, async (_e, v: boolean) => {
+    await setHttpMode(v);
+    return { http: useHttp };
+  });
 
   // B+ 几何所有权流动：geo-ownership 广播转发到本地渲染进程，
   // 并把 remoteServer 交给 ipcHandlers（聚焦上报/本地 resize 夺回）。

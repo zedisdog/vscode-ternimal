@@ -33,6 +33,11 @@ export interface AppConfig {
   certPath: string; // '' = managed self-signed under certDir
   replayBufferBytes: number;
   maxSessions: number;
+  /**
+   * 纯 HTTP 明文模式(免自签证书;局域网明文)。
+   * TERNIMAL_HTTP=1 env 优先于本字段;设置面板热切换并持久化。
+   */
+  http: boolean;
   relay: RelayConfig;
 }
 
@@ -43,6 +48,7 @@ const DEFAULTS: AppConfig = {
   certPath: '',
   replayBufferBytes: 1024 * 1024,
   maxSessions: 16,
+  http: false,
   relay: { enabled: false, url: '', masterCode: '', clearMasterCodeOnExit: false, lanDirect: false, e2ee: false, caPath: '' },
 };
 

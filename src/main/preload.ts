@@ -88,6 +88,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on(IPC.RELAY_ON_STATUS, handler);
     return () => ipcRenderer.removeListener(IPC.RELAY_ON_STATUS, handler);
   },
+  // 远程模式 HTTP/HTTPS（设置面板开关：持久化 + 热切换）
+  httpGetMode: () => {
+    return ipcRenderer.invoke(IPC.SETTINGS_GET_HTTP);
+  },
+  httpSetMode: (v: boolean) => {
+    return ipcRenderer.invoke(IPC.SETTINGS_SET_HTTP, v);
+  },
   // B+ 几何所有权：聚焦上报（renderer→main）+ 所有权广播（main→renderer）
   geoFocus: (focused: boolean) => {
     ipcRenderer.send(IPC.GEO_FOCUS, focused);

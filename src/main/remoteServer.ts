@@ -111,8 +111,8 @@ const CONTENT_TYPES: Record<string, string> = {
 export class RemoteServer {
   private readonly registry: SessionRegistry;
   private readonly auth: AuthManager;
-  private readonly tls: { cert: string; key: string };
-  private readonly useHttp: boolean;
+  private tls: { cert: string; key: string };
+  private useHttp: boolean;
   private readonly port: number;
   private readonly host: string;
   private readonly webRoot: string;
@@ -156,6 +156,19 @@ export class RemoteServer {
   /** R-M4-B：运行时切换中继 E2E 加密（仅影响此后新建的认证会话）。 */
   setRelayE2EE(v: boolean): void {
     this.relayE2EE = v;
+  }
+
+  /** 热切换到 HTTPS 前注入证书（HTTP 启动时 tls 为空）。 */
+  setTls(tls: { cert: string; key: string }): void {
+    this.tls = tls;
+  }
+
+  /** 运行时切换 HTTP<->HTTPS：重建 server/wss 并重 listen 同端口。 */
+  async setHttpMode(v: boolean): Promise<number> {
+    if (v === this.useHttp) return this.getPort();
+    this.useHttp = v;
+    await this.stop();
+    return this.start();
   }
 
   /** Start listening. Resolves with the actual port (useful for port 0). */

@@ -201,6 +201,36 @@ function buildPanel(): HTMLElement {
   e2eeRow.appendChild(el('span', 'rs-label', t(locale, 'settings.relay.e2ee')));
   form.appendChild(e2eeRow);
 
+  // ---- 远程模式 HTTP/HTTPS：立即生效 + 持久化（切换瞬间在线客户端断连重连） ----
+  const httpRow = el('label', 'rs-row');
+  const httpCheck = document.createElement('input');
+  httpCheck.type = 'checkbox';
+  httpCheck.className = 'rs-check';
+  httpRow.appendChild(httpCheck);
+  httpRow.appendChild(el('span', 'rs-label', t(locale, 'settings.http.label')));
+  form.appendChild(httpRow);
+  const httpWarn = el('div', 'rs-warn rs-hidden', t(locale, 'settings.http.warn'));
+  const httpNote = el('div', 'rs-warn rs-hidden', t(locale, 'settings.http.applyNote'));
+  httpCheck.addEventListener('change', () => {
+    httpWarn.classList.toggle('rs-hidden', !httpCheck.checked);
+    httpNote.classList.remove('rs-hidden');
+    void (async () => {
+      httpCheck.disabled = true;
+      try {
+        const r = await window.electronAPI.httpSetMode(httpCheck.checked);
+        httpCheck.checked = r.http;
+      } catch (err) {
+        httpCheck.checked = !httpCheck.checked; // 回滚 UI 勾选
+        httpWarn.classList.toggle('rs-hidden', !httpCheck.checked); // 警告态同步回滚
+        setMsg(String(err), true);
+      } finally {
+        httpCheck.disabled = false;
+      }
+    })();
+  });
+  form.appendChild(httpWarn);
+  form.appendChild(httpNote);
+
   const statusRow = el('div', 'rs-row');
   statusRow.appendChild(el('span', 'rs-label', t(locale, 'settings.relay.status')));
   const statusValue = el('span', 'rs-status-value', '…');
@@ -325,6 +355,17 @@ function buildPanel(): HTMLElement {
       restartNote.classList.toggle('rs-hidden', !s.restartRequired);
     } catch (err) {
       setMsg(String(err), true);
+    }
+  })();
+
+  // HTTP/HTTPS 模式预填：独立于 relay 设置（relayGetSettings 失败不影响开关状态）
+  void (async () => {
+    try {
+      const hm = await window.electronAPI.httpGetMode();
+      httpCheck.checked = hm.http;
+      httpWarn.classList.toggle('rs-hidden', !hm.http);
+    } catch {
+      /* IPC 异常时保持默认 unchecked,不阻塞面板 */
     }
   })();
 

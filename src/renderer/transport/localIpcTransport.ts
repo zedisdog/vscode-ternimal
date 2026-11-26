@@ -45,6 +45,9 @@ declare global {
       // B+ 几何所有权（Electron 窗口）
       geoFocus: (focused: boolean) => void;
       onGeoOwnership: (callback: (payload: { id: string; owner: string }) => void) => () => void;
+      // 远程模式 HTTP/HTTPS（设置面板开关：持久化 + 热切换）
+      httpGetMode: () => Promise<{ http: boolean }>;
+      httpSetMode: (v: boolean) => Promise<{ http: boolean }>;
     };
   }
 }

@@ -37,6 +37,10 @@ export const IPC = {
   RELAY_FORCE_REGISTER: 'relay:forceRegister',
   RELAY_PREVIEW_TOKEN: 'relay:previewToken',
   RELAY_APPLY_TOKEN: 'relay:applyToken',
+
+  // Remote mode (HTTP/HTTPS): settings panel toggle, hot-swappable
+  SETTINGS_GET_HTTP: 'settings:getHttp',
+  SETTINGS_SET_HTTP: 'settings:setHttp',
 } as const;
 
 // ---------- Relay plugin (R-M2, relay-design §4) ----------
